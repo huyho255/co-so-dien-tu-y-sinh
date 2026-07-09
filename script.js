@@ -54,17 +54,15 @@ document.addEventListener('DOMContentLoaded', () => {
             questions: parseRawQuestions(part.raw || '', part.id || `part${partIndex + 1}`)
         }));
 
-        const reviewQuestions = parts.flatMap(part => part.questions);
-        parts.push({
-            id: 'review',
-            title: 'Ôn tập',
-            subtitle: 'Trộn câu hỏi từ tất cả 9 phần đã có dữ liệu.',
-            description: [
-                'Ngân hàng ôn tập được tổng hợp tự động từ các phần.',
-                'Chọn 30 câu ngẫu nhiên để luyện nhanh hoặc làm toàn bộ câu hỏi hiện có.'
-            ],
-            questions: reviewQuestions
-        });
+        if (!parts.some(part => part.id === 'review')) {
+            parts.push({
+                id: 'review',
+                title: 'Ôn tập',
+                subtitle: 'Chưa nạp câu hỏi ôn tập.',
+                description: ['Tab này dùng ngân hàng câu hỏi ôn tập riêng.'],
+                questions: []
+            });
+        }
     }
 
     function parseRawQuestions(raw, partId) {
@@ -76,7 +74,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         return blocks.map((block, index) => {
             const questionMatch = block.match(/^\s*(?:#{1,6}\s*)?Câu\s+(\d+)[\.:]?\s*([^\n]*)/im);
-            const answerMatch = block.match(/Đáp án:\s*([A-D])/i);
+            const answerMatch = block.match(/Đáp án:\s*([A-G](?:\s*,\s*[A-G])*)/i);
             const questionNumber = questionMatch ? Number(questionMatch[1]) : index + 1;
             const questionHeader = questionMatch ? questionMatch[0] : '';
             const inlineQuestion = questionMatch ? questionMatch[2].trim() : '';
@@ -85,23 +83,28 @@ document.addEventListener('DOMContentLoaded', () => {
                 .split(/\n\s*A\.\s*/i)[0]
                 .replace(/^Câu hỏi:\s*/i, '')
                 .trim();
-            const options = ['A', 'B', 'C', 'D'].map(letter => {
-                const match = block.match(new RegExp(`^\\s*${letter}\\.\\s*([\\s\\S]*?)(?=^\\s*[A-D]\\.\\s|^\\s*Đáp án:|^\\s*Giải thích:|\\s*$)`, 'im'));
+            const options = ['A', 'B', 'C', 'D', 'E', 'F', 'G'].map(letter => {
+                const match = block.match(new RegExp(`^\\s*${letter}\\.\\s*([\\s\\S]*?)(?=^\\s*[A-G]\\.\\s|^\\s*Đáp án:|^\\s*Giải thích:|\\s*$)`, 'im'));
                 return match ? match[1].replace(/\s+/g, ' ').trim() : '';
-            });
-            const answerLetter = answerMatch
-                ? answerMatch[1].toUpperCase()
+            }).filter(Boolean);
+            const answerLetters = answerMatch
+                ? answerMatch[1].toUpperCase().split(/\s*,\s*/)
                 : (answerMap[questionNumber] || 'A');
+            const correctIndexes = (Array.isArray(answerLetters) ? answerLetters : [answerLetters])
+                .map(letter => letter.charCodeAt(0) - 65)
+                .filter(index => index >= 0 && index < options.length);
 
             return {
                 id: `${partId}-${index + 1}`,
                 number: questionNumber,
                 text: questionText || `Câu ${index + 1}`,
                 options,
-                correct: answerLetter.charCodeAt(0) - 65,
-                explanation: `Đáp án đúng: ${answerLetter}.`
+                correct: correctIndexes[0],
+                correctIndexes,
+                isMultiple: correctIndexes.length > 1,
+                explanation: `Đáp án đúng: ${correctIndexes.map(index => String.fromCharCode(65 + index)).join(', ')}.`
             };
-        }).filter(question => question.text && question.options.every(Boolean));
+        }).filter(question => question.text && question.options.length >= 2 && question.correctIndexes.length);
     }
 
     function parseAnswerMap(raw) {
@@ -241,6 +244,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const question = selectedQuestions[currentQuestionIndex];
         isAnswered = false;
         nextBtn.classList.add('hidden');
+        nextBtn.textContent = 'Tiếp theo';
         removeExplanation();
 
         questionNumber.textContent = `Câu ${currentQuestionIndex + 1}/${selectedQuestions.length}`;
@@ -266,10 +270,27 @@ document.addEventListener('DOMContentLoaded', () => {
         if (isAnswered) return;
 
         const question = selectedQuestions[currentQuestionIndex];
-        selectedAnswers[currentQuestionIndex] = optionIndex;
-        if (optionIndex === question.correct) score++;
+        if (question.isMultiple) {
+            const current = selectedAnswers[currentQuestionIndex] || [];
+            const next = current.includes(optionIndex)
+                ? current.filter(index => index !== optionIndex)
+                : [...current, optionIndex];
+            selectedAnswers[currentQuestionIndex] = next;
+            optionsContainer.querySelectorAll('.option').forEach(option => {
+                const originalIndex = Number(option.dataset.originalIndex);
+                option.classList.toggle('selected', next.includes(originalIndex));
+            });
+            nextBtn.textContent = 'Trả lời';
+            nextBtn.classList.toggle('hidden', next.length === 0);
+            saveActiveSession();
+            return;
+        }
 
-        showToast(optionIndex === question.correct ? 'Chính xác' : 'Sai rồi', optionIndex === question.correct ? 'success' : 'error');
+        selectedAnswers[currentQuestionIndex] = optionIndex;
+        const isCorrect = isCorrectAnswer(question, optionIndex);
+        if (isCorrect) score++;
+
+        showToast(isCorrect ? 'Chính xác' : 'Sai rồi', isCorrect ? 'success' : 'error');
         showAnsweredState(optionIndex);
         saveActiveSession();
     }
@@ -277,11 +298,15 @@ document.addEventListener('DOMContentLoaded', () => {
     function showAnsweredState(selectedIndex) {
         isAnswered = true;
         const question = selectedQuestions[currentQuestionIndex];
+        const selectedIndexes = Array.isArray(selectedIndex) ? selectedIndex : [selectedIndex];
 
         optionsContainer.querySelectorAll('.option').forEach(option => {
             const originalIndex = Number(option.dataset.originalIndex);
-            option.classList.toggle('correct', originalIndex === question.correct);
-            option.classList.toggle('wrong', originalIndex === selectedIndex && selectedIndex !== question.correct);
+            const isCorrectOption = question.correctIndexes.includes(originalIndex);
+            const isSelectedOption = selectedIndexes.includes(originalIndex);
+            option.classList.toggle('selected', false);
+            option.classList.toggle('correct', isCorrectOption);
+            option.classList.toggle('wrong', isSelectedOption && !isCorrectOption);
         });
 
         removeExplanation();
@@ -289,10 +314,23 @@ document.addEventListener('DOMContentLoaded', () => {
         explanation.className = 'explanation';
         explanation.innerHTML = `<strong>Giải thích:</strong> ${question.explanation}`;
         optionsContainer.parentElement.appendChild(explanation);
+        nextBtn.textContent = 'Tiếp theo';
         nextBtn.classList.remove('hidden');
     }
 
     function nextQuestion() {
+        const question = selectedQuestions[currentQuestionIndex];
+        const selectedAnswer = selectedAnswers[currentQuestionIndex];
+
+        if (question?.isMultiple && !isAnswered) {
+            const isCorrect = isCorrectAnswer(question, selectedAnswer || []);
+            if (isCorrect) score++;
+            showToast(isCorrect ? 'Chính xác' : 'Sai rồi', isCorrect ? 'success' : 'error');
+            showAnsweredState(selectedAnswer || []);
+            saveActiveSession();
+            return;
+        }
+
         removeExplanation();
         currentQuestionIndex++;
 
@@ -302,6 +340,16 @@ document.addEventListener('DOMContentLoaded', () => {
         } else {
             showResults();
         }
+    }
+
+    function isCorrectAnswer(question, selectedAnswer) {
+        const selectedIndexes = Array.isArray(selectedAnswer) ? selectedAnswer : [selectedAnswer];
+        const correctIndexes = [...question.correctIndexes].sort((a, b) => a - b);
+        const normalizedSelected = selectedIndexes
+            .filter(index => Number.isInteger(index))
+            .sort((a, b) => a - b);
+        return normalizedSelected.length === correctIndexes.length
+            && normalizedSelected.every((index, i) => index === correctIndexes[i]);
     }
 
     function showResults() {
