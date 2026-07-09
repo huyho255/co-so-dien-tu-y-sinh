@@ -53,21 +53,42 @@ document.addEventListener('DOMContentLoaded', () => {
             ...part,
             questions: parseRawQuestions(part.raw || '', part.id || `part${partIndex + 1}`)
         }));
+
+        const reviewQuestions = parts.flatMap(part => part.questions);
+        parts.push({
+            id: 'review',
+            title: 'Ôn tập',
+            subtitle: 'Trộn câu hỏi từ tất cả 9 phần đã có dữ liệu.',
+            description: [
+                'Ngân hàng ôn tập được tổng hợp tự động từ các phần.',
+                'Chọn 30 câu ngẫu nhiên để luyện nhanh hoặc làm toàn bộ câu hỏi hiện có.'
+            ],
+            questions: reviewQuestions
+        });
     }
 
     function parseRawQuestions(raw, partId) {
-        const clean = raw.split(/BẢNG ĐÁP ÁN TỔNG HỢP/i)[0];
+        const clean = raw.split(/BẢNG ĐÁP ÁN(?:\s+(?:TỔNG HỢP|NHANH))?/i)[0];
         const answerMap = parseAnswerMap(raw);
-        const blocks = clean.split(/(?=Câu\s+\d+\.)/g).filter(block => /^Câu\s+\d+\./.test(block.trim()));
+        const blocks = clean
+            .split(/(?=^\s*(?:#{1,6}\s*)?Câu\s+\d+[\.:]?(?:\s|$))/gim)
+            .filter(block => /^\s*(?:#{1,6}\s*)?Câu\s+\d+[\.:]?(?:\s|$)/i.test(block.trim()));
 
         return blocks.map((block, index) => {
-            const questionMatch = block.match(/^Câu\s+(\d+)\.\s*([\s\S]*?)(?=\nA\.)/m);
+            const questionMatch = block.match(/^\s*(?:#{1,6}\s*)?Câu\s+(\d+)[\.:]?\s*([^\n]*)/im);
             const answerMatch = block.match(/Đáp án:\s*([A-D])/i);
-            const options = ['A', 'B', 'C', 'D'].map(letter => {
-                const match = block.match(new RegExp(`\\n${letter}\\.\\s*([^\\n]+)`, 'i'));
-                return match ? match[1].trim() : '';
-            });
             const questionNumber = questionMatch ? Number(questionMatch[1]) : index + 1;
+            const questionHeader = questionMatch ? questionMatch[0] : '';
+            const inlineQuestion = questionMatch ? questionMatch[2].trim() : '';
+            const questionBody = block.slice(block.indexOf(questionHeader) + questionHeader.length).trim();
+            const questionText = `${inlineQuestion}\n${questionBody}`
+                .split(/\n\s*A\.\s*/i)[0]
+                .replace(/^Câu hỏi:\s*/i, '')
+                .trim();
+            const options = ['A', 'B', 'C', 'D'].map(letter => {
+                const match = block.match(new RegExp(`^\\s*${letter}\\.\\s*([\\s\\S]*?)(?=^\\s*[A-D]\\.\\s|^\\s*Đáp án:|^\\s*Giải thích:|\\s*$)`, 'im'));
+                return match ? match[1].replace(/\s+/g, ' ').trim() : '';
+            });
             const answerLetter = answerMatch
                 ? answerMatch[1].toUpperCase()
                 : (answerMap[questionNumber] || 'A');
@@ -75,7 +96,7 @@ document.addEventListener('DOMContentLoaded', () => {
             return {
                 id: `${partId}-${index + 1}`,
                 number: questionNumber,
-                text: questionMatch ? questionMatch[2].trim() : `Câu ${index + 1}`,
+                text: questionText || `Câu ${index + 1}`,
                 options,
                 correct: answerLetter.charCodeAt(0) - 65,
                 explanation: `Đáp án đúng: ${answerLetter}.`
@@ -132,7 +153,9 @@ document.addEventListener('DOMContentLoaded', () => {
             partNotes.innerHTML = description.map(line => `<li>${line}</li>`).join('');
         } else {
             partNotes.innerHTML = `
-                <li>Nội dung của ${part.title.toLowerCase()} sẽ được bổ sung theo tài liệu môn học.</li>
+                <li>${part.id === 'review'
+                    ? 'Chưa có câu hỏi trong 9 phần để tổng hợp.'
+                    : `Nội dung của ${part.title.toLowerCase()} sẽ được bổ sung theo tài liệu môn học.`}</li>
                 <li>Tab này hiện chưa có ngân hàng câu hỏi để làm bài.</li>
             `;
         }
